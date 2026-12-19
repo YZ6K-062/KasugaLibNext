@@ -29,9 +29,9 @@
 
 | 场景 | 命令 | 说明 |
 | --- | --- | --- |
-| 完整编译与发布检查 | `./gradlew build renderingReleaseCheck` | 包含 `gradle-plugin` 测试、shader / shader-graal / render-core / render-opengl / modelling / iris-compat / library 的组装与纯 JVM 检查 |
+| 完整编译与发布检查 | `./gradlew build renderingReleaseCheck` | 包含 `gradle-plugin` 测试、shader / shader-v8 / render-core / render-opengl / modelling / iris-compat / library 的组装与非游戏环境检查 |
 | Modelling 纯 JVM 单测 | `./gradlew :modules:modelling:modelUnitTest` | 绕开 NeoForge dedicated-server 启动器；若 `PATH` 存在 `cmake`，会先编译并测试 `lattice_box3d`，否则自动排除 `box3d` 标签 |
-| 其他核心模块纯 JVM 单测 | `./gradlew :modules:formula:test :modules:shader:test :modules:shader-graal:check :modules:scripting:scriptUnitTest` | 不需要启动 Minecraft 或图形界面 |
+| 其他核心模块独立单测 | `./gradlew :modules:formula:test :modules:shader:test :modules:shader-v8:check :modules:scripting:scriptUnitTest` | 不需要启动 Minecraft 或图形界面 |
 | 数据驱动与 Core 测试 | `./gradlew :modules:data-driven:test :modules:core:test` | 运行数据驱动解析、v2 构建管线与 FML JUnit 门控测试 |
 | 独立 OpenGL 回归 | `./gradlew :modules:modelling:renderGlTest` | 启动独立 LWJGL/OpenGL 上下文运行渲染核心测试；另有 `renderPreview`、`renderBench` |
 | 本地 Box3D 原生编译 | `./gradlew :modules:modelling:buildBox3D` | 需要 `cmake` 在 `PATH` 中；产物输出到 `modules/modelling/build/native/box3d/resources/native/<os>-<arch>/` |
@@ -44,18 +44,15 @@
 仓库 `.github/workflows/` 中包含两套主要工作流（修改 `**.md`、`doc/**`、`.gitignore`、`LICENSE.txt` 时自动跳过）：
 
 1. **`build.yml`（Build）**：
-   - `ubuntu-latest`：执行 `./gradlew build renderingReleaseCheck`，上传 `lattice-modelling` 基础 JAR 与 Linux Box3D 原生库。
-   - `windows-latest` 与 `macos-latest`：分别执行 `:modules:modelling:buildBox3D`，上传对应平台的 `lattice_box3d` 原生库。
-   - `package-universal`：在 Ubuntu 上将三平台 `native/<os>-<arch>/` 动态库合并进同一个 `lattice-modelling-universal.jar`，并校验 JAR 内至少存在 3 个平台的原生库文件。
+   - 只保留单一 `distribution` 作业，调用 `reuse-distribution.yml` 并显式传 `trusted: false`，覆盖 push 与 PR；原有的 Ubuntu/Windows/macOS 三平台矩阵和 `package-universal` 已删除，聚合 JAR 的渲染类、shader、原生产物与版本检查已移入可复用流水线的 `check_jar`。
+   - 发布与 nightly 流程见 [CI 构建与 Maven 发布](../reference/ci-publication.md)。
 2. **`render-harness.yml`（Standalone rendering）**：
    - `ubuntu-latest`（`mesa-regression`）：安装 `xvfb` 与 Mesa 软件 OpenGL（`LIBGL_ALWAYS_SOFTWARE=1`），运行 `xvfb-run -a ./gradlew :modules:modelling:renderGlTest --console=plain` 并上传测试报告与失败截图。
-   - `windows-latest` 与 `macos-latest`（`portable-harness-build`）：验证 `renderHarnessClasses`、`jmhClasses` 编译与 `modelUnitTest` 通过。
-
-各主要子模块配置了 `maven-publish`（`mavenJava` publication），默认仓库指向各模块本地目录 `file://${project.projectDir}/repo`；当前仓库未启用自动向远程 Maven 发布的 CI 工作流。
+   - `ubuntu-latest`（`portable-harness-build`）：验证 `renderHarnessClasses`、`jmhClasses` 编译与 `modelUnitTest` 通过；该作业只做编译与逻辑测试，不再占用 Windows/macOS runner。
 
 ## 文档贡献与站点构建
 
-文档站点由独立部署仓库 `KasugaLibGroup/KasugaLib-Documentation` 托管，所有正文源码均位于主仓库 `Lattice` 的 `doc/` 下：
+文档站点由独立部署仓库 `KasugaLibGroup/Lattice-Documentation` 托管，所有正文源码均位于主仓库 `Lattice` 的 `doc/` 下：
 
 - **双语文件布局**：中文页为 `page.md`，英文页为同目录下的 `page.en.md`。
 - **链接写法**：跨页链接**禁止带 `.en` 后缀**（例如写 `[已知限制](limitations.md)` 而非 `limitations.en.md`）；i18n 插件会自动按当前语言路由。同时注意避免从 `doc/` 内使用 `../../` 链出仓库根目录，因为在站点部署仓库中 `docs_dir` 只拉取 `doc/`。

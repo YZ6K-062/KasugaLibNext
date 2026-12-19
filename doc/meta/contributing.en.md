@@ -29,9 +29,9 @@ Run all commands from the `Lattice` root (`./gradlew` on Linux/macOS, `.\gradlew
 
 | Scope | Command | Notes |
 | --- | --- | --- |
-| Full build and release gate | `./gradlew build renderingReleaseCheck` | Builds and verifies `gradle-plugin`, `shader`, `shader-graal`, `render-core`, `render-opengl`, `modelling`, `iris-compat`, and `library` |
+| Full build and release gate | `./gradlew build renderingReleaseCheck` | Builds and verifies `gradle-plugin`, `shader`, `shader-v8`, `render-core`, `render-opengl`, `modelling`, `iris-compat`, and `library` |
 | Modelling plain-JVM tests | `./gradlew :modules:modelling:modelUnitTest` | Runs without the NeoForge dedicated-server launcher; builds and tests `lattice_box3d` if `cmake` is on `PATH`, otherwise excludes `box3d`-tagged tests |
-| Other plain-JVM module tests | `./gradlew :modules:formula:test :modules:shader:test :modules:shader-graal:check :modules:scripting:scriptUnitTest` | Requires neither Minecraft startup nor a GPU context |
+| Other module tests outside Minecraft | `./gradlew :modules:formula:test :modules:shader:test :modules:shader-v8:check :modules:scripting:scriptUnitTest` | Requires neither Minecraft startup nor a GPU context |
 | Data-driven and Core tests | `./gradlew :modules:data-driven:test :modules:core:test` | Runs parser, v2 build pipeline, and FML JUnit-gated tests |
 | Standalone OpenGL regression | `./gradlew :modules:modelling:renderGlTest` | Starts a standalone LWJGL/OpenGL context; `renderPreview` and `renderBench` share the same harness |
 | Native Box3D build | `./gradlew :modules:modelling:buildBox3D` | Requires `cmake` on `PATH`; outputs to `modules/modelling/build/native/box3d/resources/native/<os>-<arch>/` |
@@ -44,18 +44,15 @@ Run all commands from the `Lattice` root (`./gradlew` on Linux/macOS, `.\gradlew
 `.github/workflows/` defines two active workflows (both skip runs when only `**.md`, `doc/**`, `.gitignore`, or `LICENSE.txt` change):
 
 1. **`build.yml` (Build)**:
-   - `ubuntu-latest`: runs `./gradlew build renderingReleaseCheck`, uploading the base `lattice-modelling` JAR and Linux Box3D native library.
-   - `windows-latest` and `macos-latest`: run `:modules:modelling:buildBox3D` and upload platform `lattice_box3d` natives.
-   - `package-universal`: merges all three platform libraries under `native/<os>-<arch>/` into `lattice-modelling-universal.jar` and verifies at least 3 platform natives are packed.
+   - Keeps only the single `distribution` job calling `reuse-distribution.yml` with `trusted: false` for push and PR; the old Ubuntu/Windows/macOS matrix and `package-universal` job were removed, and aggregate-JAR rendering class, shader, native artifact and version checks moved into the reusable `check_jar`.
+   - Publication and nightly flows are documented in [CI Builds and Maven Publication](../reference/ci-publication.md).
 2. **`render-harness.yml` (Standalone rendering)**:
    - `ubuntu-latest` (`mesa-regression`): installs `xvfb` and Mesa software OpenGL (`LIBGL_ALWAYS_SOFTWARE=1`), runs `xvfb-run -a ./gradlew :modules:modelling:renderGlTest --console=plain`, and uploads reports/failure images.
-   - `windows-latest` and `macos-latest` (`portable-harness-build`): compiles `renderHarnessClasses` / `jmhClasses` and runs `modelUnitTest`.
-
-Submodules configure `maven-publish` (`mavenJava`) targeting per-module local directories (`file://${project.projectDir}/repo`); no automated remote Maven release workflow is configured in `.github/workflows/`.
+   - `ubuntu-latest` (`portable-harness-build`): compiles `renderHarnessClasses` / `jmhClasses` and runs `modelUnitTest`; it is compilation/logic only and no longer uses Windows/macOS runners.
 
 ## Documentation Contributions and Site Builds
 
-Documentation prose lives exclusively under `doc/` in `Lattice`, while `KasugaLibGroup/KasugaLib-Documentation` serves as the deploy-only MkDocs repository:
+Documentation prose lives exclusively under `doc/` in `Lattice`, while `KasugaLibGroup/Lattice-Documentation` serves as the deploy-only MkDocs repository:
 
 - **Bilingual layout**: Pair `page.md` (Chinese) with `page.en.md` (English) in the same directory.
 - **Cross-page links**: Always **omit the `.en` suffix** (`limitations.md`, not `limitations.en.md`) so `mkdocs-static-i18n` resolves each locale cleanly. Avoid relative `../../` links escaping `doc/`, because `mkdocs.yml` sets `docs_dir: .docs-src/doc`.

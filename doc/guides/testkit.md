@@ -6,6 +6,8 @@ Testkit 在真实 Minecraft 里跑测试并写出严格报告：单实例形态�
 
 模块应用 `builder.lattice.testkit` 插件后会得到 `inGameTest` 源集和 `runInGameTests` 任务。测试源码放在 `src/inGameTest/java`，存档夹具放在 `src/inGameTest/fixtures/<fixtureId>/`。仓库内的接线参考 `modules/library/build.gradle`：
 
+门面和测试基类的成员签名见 [LatticeTestCase](https://lib.kycraft.cn/docs/reference/README?type=cn.kycraft.lattice.testkit.LatticeTestCase)、[TestContext](https://lib.kycraft.cn/docs/reference/README?type=cn.kycraft.lattice.testkit.TestContext)、[TestWorld](https://lib.kycraft.cn/docs/reference/README?type=cn.kycraft.lattice.testkit.TestWorld) 与 [TestPlayer](https://lib.kycraft.cn/docs/reference/README?type=cn.kycraft.lattice.testkit.TestPlayer) 的 Javadoc。
+
 ```groovy
 plugins { id 'builder.lattice.testkit' /* 以及 NeoForge / java 等插件 */ }
 dependencies {
@@ -18,66 +20,26 @@ dependencies {
 一条测试类继承 `LatticeTestCase`，带 `@LatticeTest`：
 
 ```java
-package test.lattice.modelling.testkit;
-
-import cn.kycraft.lattice.testkit.*;
-
 @LatticeTest(
-        id = "my-shovel-on-grass",
-        tags = {"vanilla", "interaction"},
-        fixtureId = "vanilla-flat-v1",
-        backends = {ExecutionEnvironment.HEADLESS_CLIENT, ExecutionEnvironment.WINDOWED_CLIENT},
-        requires = {
-                TestCapability.SAVE_LOADING, TestCapability.WORLD_TICK, TestCapability.PLAYER_MOVEMENT,
-                TestCapability.PLAYER_STATE, TestCapability.CLIENT_INPUT, TestCapability.SERVER_INTERACTION,
-                TestCapability.SERVER_READ, TestCapability.CLIENT_RENDERING
-        })
-public final class MyShovelTest extends LatticeTestCase {
-    private static final BlockPos GRASS = new BlockPos(0, -61, 0);
-    private static final Vec3 ABOVE_GRASS = new Vec3(0.5, -60.0, 0.5);
-
-    @Override
-    protected void execute(TestContext context) throws Exception {
-        SaveRef save = context.fixtureRef().orElseThrow(() -> new IllegalStateException("fixture was not supplied"));
-        step("load-fixture", 40, () -> world().loadFromSave(save));
-        step("move-with-input", 100, () -> {
-            Vec3 before = player().selfPos();
-            player().moveToward(new Vec3(1.0, 0.0, 0.0));
-            try {
-                for (int tick = 0; tick < 16; tick++) world().tick();
-            } finally {
-                player().stopMoving();
-            }
-            Vec3 after = player().selfPos();
-            assertTrue("input-moved-player", after.x() - before.x() > 0.01);
-            return after;
-        });
-        step("teleport-and-give-item", 40, () -> {
-            player().teleportTo(ABOVE_GRASS);
+        id = "shovel-on-grass", fixtureId = "vanilla-flat-v1",
+        backends = {ExecutionEnvironment.HEADLESS_CLIENT},
+        requires = {TestCapability.SAVE_LOADING, TestCapability.PLAYER_STATE,
+                TestCapability.SERVER_INTERACTION, TestCapability.SERVER_READ})
+final class ShovelTest extends LatticeTestCase {
+    @Override protected void execute(TestContext context) throws Exception {
+        SaveRef save = context.fixtureRef().orElseThrow();
+        step("load", 40, () -> world().loadFromSave(save));
+        step("use-and-check", 40, () -> {
             int slot = player().getItem(ItemId.of("minecraft:iron_shovel"), 1);
             player().selectSlot(slot);
-            return player().selfPos();
+            player().useItemOn(new BlockPos(0, -61, 0));
+            assertEquals("minecraft:dirt_path", world().getBlockData(new BlockPos(0, -61, 0)).blockId());
         });
-        step("use-on-grass", 40, () -> {
-            player().useItemOn(GRASS);
-            return null;
-        });
-        step("assert-block-data", 40, () -> {
-            BlockDataSnapshot after = world().getBlockData(GRASS);
-            assertEquals("shovel-changed-grass-to-path", "minecraft:dirt_path", after.blockId());
-            return after;
-        });
-        step("record-coverage-gap", 20, () -> {
-            context.reportHandle().note("coverageGap",
-                    "server-direct useItemOn does not cover client prediction or rollback");
-            return null;
-        });
-        step("capture", 40, () -> capture("after-dirt-path"));
     }
 }
 ```
 
-新 id 必须写进夹具 `fixture.json` 的 `allowedTestIds`，测试的每个 tag 都必须在 `allowedTags` 里。仓库里已经跑通的对应测试是 `vanilla-shovel-on-grass`（`VanillaShovelOnGrassTest`）。
+示例只保留声明、加载夹具、执行一步操作和断言的结构。新 id 必须写进夹具 `fixture.json` 的 `allowedTestIds`，测试的每个 tag 都必须在 `allowedTags` 里。仓库里已经跑通的对应测试是 `vanilla-shovel-on-grass`（`VanillaShovelOnGrassTest`）。
 
 ```bash
 ./gradlew :modules:library:compileInGameTestJava
@@ -124,7 +86,7 @@ modules/<module>/src/inGameTest/fixtures/<fixtureId>/
 
 ### 单实例：加载存档 → 输入移动 / 给物品 → 对方块使用 → 断言 → 截图
 
-上面的 `MyShovelTest` 就是完整例子。每个门面方法在 `TestWorld` / `TestPlayer` 上，对应的能力守卫如下：
+上面的片段展示了单实例测试的基本流程。`TestWorld` / `TestPlayer` 的方法和能力标注见 Javadoc；本页保留能力选择规则与会影响证据解释的行为边界：
 
 - `world().loadFromSave(save)`：`SAVE_LOADING`，在独立副本上校验并加载已预载的世界。
 - `player().moveToward(direction)` / `player().stopMoving()` / `world().tick()`：`CLIENT_INPUT`、`PLAYER_STATE`、`WORLD_TICK`、`PLAYER_MOVEMENT` 中的相应组合；`moveToward` 只在当前朝向按下移动键，本身不寻路，必须自己 tick 并 `finally` 停止输入。`player().teleportTo(pos)` 是位置校正，不是输入路径。
@@ -133,105 +95,50 @@ modules/<module>/src/inGameTest/fixtures/<fixtureId>/
 - `world().getBlockData(pos)`：`SERVER_READ`，经内置 `testkit.block` 查询在服务端 tick 边界读取 `BlockDataSnapshot`（`blockId`、排序后的 `properties`、可空 `blockEntityData`）。自定义领域读取用 `world().onServerRead(ServerReadQuery.domain(adapterId, query), timeoutTicks)`，需要消费者注册 `TestReadAdapter`。
 - `capture(name)`：`CLIENT_RENDERING`，必须在 step 内调用。它只把 PNG 写到报告目录的 `screenshots/` 并记录元数据（步骤名、UTC 时间、客户端 tick、分辨率、玩家位置与旋转）；不做图像比对，失败只产生 `SCREENSHOT_FAILED` note 且不改变逻辑 PASS/FAIL。一次执行只保留第一张截图；如果失败时还没有截图，执行器会尝试自动截首张失败步骤。
 
+### 客户端设置、资源重载与可选光影
+
+单实例测试还可以通过 `client()` 访问 `TestClient`，再进入 `settings()`、`resources()`、`shaders()` 三个门面；它们只操作托管结果，不把 `Options` / `Minecraft` 暴露给测试作者。对应能力分别是 `CLIENT_SETTINGS`、`RESOURCE_RELOAD`、`SHADERS`，都必须在 `@LatticeTest(requires = ...)` 中声明；`GAMETEST` 不提供这些能力。
+
+```java
+@LatticeTest(id = "mipmap-reload", fixtureId = "vanilla-flat-v1",
+        backends = {ExecutionEnvironment.HEADLESS_CLIENT},
+        requires = {TestCapability.SAVE_LOADING, TestCapability.CLIENT_SETTINGS,
+                TestCapability.RESOURCE_RELOAD, TestCapability.WORLD_TICK})
+final class MipmapReloadTest extends LatticeTestCase {
+    @Override protected void execute(TestContext context) {
+        step("change-mipmap-and-reload", 600, () -> {
+            int before = client().settings().mipmapLevels();
+            client().settings().setMipmapLevelsAndReload(0); // 也拆成 setMipmapLevels + resources().reloadAndWait()
+            assertEquals("mipmap changed", 0, client().settings().mipmapLevels());
+            client().settings().restore();                   // 恢复原值；按需再 reloadAndWait
+        });
+    }
+}
+```
+
+- `client().settings().mipmapLevels()` / `setMipmapLevels(int 0..4)`：读写并保存 `Options.mipmapLevels`。**直接改选项不会自动触发资源重载**，需要显式调用 `setMipmapLevelsAndReload(level)` 或 `client().resources().reloadAndWait()`。`restore()` 把首次读取/修改时记录的原值写回；测试 run 的 `gameDirectory` 本来就是隔离的，所以恢复主要用于同一 run 内后续步骤。
+- `client().resources().reloadAndWait()` / `reloadAndWait(timeoutTicks)`：在客户端线程调用 `Minecraft.reloadResourcePacks()`，等待返回的 future 完成并等 `LoadingOverlay` 淡出（约 2 秒）后返回。预算同时受 step 的 tick 预算（服务端 tick）与墙钟 `max(5s, timeoutTicks × 250ms)` 约束；重载和淡出通常需要几秒，请给 `step` 留足够的 `timeoutTicks`（例如 600）。超时抛 `RESOURCE_RELOAD_TIMEOUT`，重载失败抛 `RESOURCE_RELOAD_FAILED`，线程被中断抛 `RESOURCE_RELOAD_INTERRUPTED`。
+- `client().shaders().state()`：返回 `ShaderState(available, enabled, packName)`。Iris 不在运行时是 `available=false` 的明确结果，不抛异常；`setEnabled(true/false)` 则抛 `SHADERS_UNAVAILABLE` 并提示使用 `-PlatticeRendererMods=true`。`restore()` 恢复首次切换前的 `enabled`。Iris 的 `setShadersEnabledAndApply` 会异步重建渲染管线，切换后按需等待状态稳定。**本地 testkit 运行默认排除 Iris/Sodium**，只有显式 `-PlatticeRendererMods=true` 才会把它们加入 `library` 的 `localRuntime`；不相关测试保持关闭以减少启动失败面。
+
 ### 多人：声明拓扑 → 服务端放方块 → 客户端观察 → 潜行同步
 
 多人测试继承 `LatticeMultiplayerTestCase`，用 `@LatticeMultiplayerTest` 声明固定 roster（1 个 dedicated server + 恰好 `clients` 个客户端）、每个参与者的显式能力和屏障名。`participants` 中的 `ParticipantId` 为 `server:0`、`client:0`、`client:1`……。
 
+拓扑、参与者上下文和本地世界读取方法见 [LatticeMultiplayerTestCase](https://lib.kycraft.cn/docs/reference/README?type=cn.kycraft.lattice.testkit.LatticeMultiplayerTestCase)、[ParticipantContext](https://lib.kycraft.cn/docs/reference/README?type=cn.kycraft.lattice.testkit.ParticipantContext) 与 [ParticipantId](https://lib.kycraft.cn/docs/reference/README?type=cn.kycraft.lattice.testkit.ParticipantId) 的 Javadoc。
+
 ```java
-package test.lattice.modelling;
-
-import cn.kycraft.lattice.testkit.*;
-import java.time.Duration;
-import static cn.kycraft.lattice.testkit.ParticipantRole.*;
-import static cn.kycraft.lattice.testkit.ParticipantCapability.*;
-
 @LatticeMultiplayerTest(
-        id = "my-mp-block-and-sneak",
-        fixtureId = "vanilla-flat-v1",
-        clients = 2,
-        tags = {"vanilla", "multiplayer-sync"},
+        id = "block-sync", fixtureId = "vanilla-flat-v1", clients = 1,
         participants = {
-                @Participant(role = SERVER, index = 0,
-                        requires = {WORLD_TICK, SAVE_LOADING, SERVER_FIXTURE_CONTROL, NETWORK_BARRIER}),
-                @Participant(role = CLIENT, index = 0,
-                        requires = {WORLD_TICK, PLAYER_STATE, CLIENT_INPUT, CLIENT_WORLD_READ, NETWORK_BARRIER}),
-                @Participant(role = CLIENT, index = 1,
-                        requires = {WORLD_TICK, CLIENT_WORLD_READ, NETWORK_BARRIER})
+                @Participant(role = SERVER, index = 0, requires = {WORLD_TICK, SERVER_READ}),
+                @Participant(role = CLIENT, index = 0, requires = {WORLD_TICK, CLIENT_WORLD_READ})
         },
-        barriers = {"setup", "baseline", "block-observed", "crouched", "restored"})
-public final class MyMultiplayerSyncTest extends LatticeMultiplayerTestCase {
-    private static final ParticipantId S = ParticipantId.server(0);
-    private static final ParticipantId A = ParticipantId.client(0);
-    private static final ParticipantId B = ParticipantId.client(1);
-    private static final BlockPos Q = new BlockPos(0, -61, 0);   // grass
-    private static final BlockPos P = new BlockPos(0, -60, 0);   // becomes stone
-    private static final Vec3 POS_A = new Vec3(0.5, -60.0, 2.5);
-    private static final Vec3 POS_B = new Vec3(2.5, -60.0, 0.5);
-
-    @Override
-    protected void execute(ParticipantContext ctx) throws Exception {
-        if (ctx.participant().equals(S)) {
-            ctx.player(A).teleportTo(POS_A);
-            ctx.player(B).teleportTo(POS_B);
-            int slot = ctx.player(A).getItem(ItemId.of("minecraft:stone"), 1);
-            ctx.player(A).selectSlot(slot);
-        }
-        ctx.session().barrier("setup", Duration.ofSeconds(60));
-
-        if (!ctx.participant().equals(S)) {
-            ctx.clientWorld().awaitBlock(Q, b -> b.blockId().equals("minecraft:grass_block"), 80, 3);
-            var before = ctx.clientWorld().awaitBlock(P, b -> b.blockId().equals("minecraft:air"), 80, 3);
-            requireLocal(before.sourceParticipant(), before.worldKind(), ctx.participant());
-            if (ctx.participant().equals(A)) {
-                ctx.clientWorld().player(A).await(p -> near(p.position(), POS_A)
-                        && p.mainHandItemId().equals("minecraft:stone") && p.mainHandCount() > 0, 80, 3);
-            }
-        }
-        ctx.session().barrier("baseline", Duration.ofSeconds(60));
-
-        if (ctx.participant().equals(S)) {
-            ctx.player(A).useItemOn(Q); // server places stone at P
-        } else {
-            var after = ctx.clientWorld().awaitBlock(P, b -> b.blockId().equals("minecraft:stone"), 80, 3);
-            requireLocal(after.sourceParticipant(), after.worldKind(), ctx.participant());
-        }
-        ctx.session().barrier("block-observed", Duration.ofSeconds(60));
-
-        if (ctx.participant().equals(A)) {
-            ctx.player().sneak(true);
-            ctx.clientWorld().player(A).await(MyMultiplayerSyncTest::crouched, 80, 3);
-        } else if (ctx.participant().equals(B)) {
-            var crouched = ctx.clientWorld().player(A).await(MyMultiplayerSyncTest::crouched, 80, 3);
-            requireLocal(crouched.sourceParticipant(), crouched.worldKind(), B);
-        }
-        ctx.session().barrier("crouched", Duration.ofSeconds(60));
-
-        if (ctx.participant().equals(A)) ctx.player().sneak(false);
-        if (!ctx.participant().equals(S)) {
-            ctx.clientWorld().player(A).await(MyMultiplayerSyncTest::standing, 80, 3);
-        }
-        ctx.session().barrier("restored", Duration.ofSeconds(60));
-    }
-
-    @Override
-    protected void cleanup(ParticipantContext ctx) throws Exception {
-        if (ctx.participant().equals(A)) ctx.player().sneak(false);
-    }
-
-    private static boolean standing(ClientPlayerSnapshot p) {
-        return !p.shiftKeyDown() && p.pose().equals("STANDING");
-    }
-    private static boolean crouched(ClientPlayerSnapshot p) {
-        return p.shiftKeyDown() && p.pose().equals("CROUCHING");
-    }
-    private static boolean near(Vec3 actual, Vec3 expected) {
-        return Math.abs(actual.x() - expected.x()) < 0.05
-                && Math.abs(actual.y() - expected.y()) < 0.05
-                && Math.abs(actual.z() - expected.z()) < 0.05;
-    }
-    private static void requireLocal(ParticipantId actual, String worldKind, ParticipantId expected) {
-        if (!actual.equals(expected) || !worldKind.equals("client"))
-            throw new AssertionError("CLIENT_LOCAL_OBSERVATION_REQUIRED");
+        barriers = {"ready", "observed"})
+final class BlockSyncTest extends LatticeMultiplayerTestCase {
+    @Override protected void execute(ParticipantContext context) throws Exception {
+        // Server changes the world; the client observes its own ClientLevel.
+        context.session().barrier("ready", Duration.ofSeconds(60));
+        context.session().barrier("observed", Duration.ofSeconds(60));
     }
 }
 ```
@@ -298,7 +205,7 @@ Gradle 任务只有在所有计划项都合法 PASS 时才退出 0；单实例�
 
 - **存档缺失或 hash 不符**：在启动游戏前就失败，`terminalState=preflight_rejected`，`result.failure.phase=fixture_preflight`，`code=fixture_preflight_failed`，`fixture.status=failed`，`processTermination=not_started`，没有 step。`failure.message` 会给出统一模板，例如 `fixture=<id> stage=preflight expected=sha256:<hash> actual=sha256:<actual> cause=SHA-256 mismatch`；目录或 `fixture.json` 缺失、`allowedTestIds`/`allowedTags` 不含当前测试、`minecraftVersion` 不符、ZIP 缺根 `level.dat` 或含非法条目也走这里。改了 `world.zip` 必须同步更新 `sha256`；不要靠改主档绕过。
 - **`BackupConfirmScreen` 没自动确认导致超时**：世界启动时如果出现备份确认页，宿主会自动找唯一的 `selectWorld.backupJoinConfirmButton` 按钮并按下，等待最多 5 秒离开该页；按钮不是恰好一个报 `BACKUP_CONFIRM_BUTTON_INVALID`，按下后 5 秒还在该页报 `BACKUP_CONFIRM_NOT_DISMISSED`，360 秒内没就绪报 `WORLD_READY_TIMEOUT`，这些都属于 `phase=world_ready` 的启动失败（`terminalState=launch_failed`）。长时卡在这里常见原因是窗口/屏幕被锁、游戏还没完成资源加载、或资源包改了该翻译键；先看游戏日志和是否真的停在欢迎/备份界面，再查夹具 `experimentalSettings` 与版本是否触发确认页。夹具世界就绪时还会核对实际世界目录、`level.dat`、`DataVersion` 和维度集合，不符分别报 `FIXTURE_WORLD_PATH_MISMATCH`、`FIXTURE_LEVEL_DAT_MISSING`、`FIXTURE_DATA_VERSION_MISMATCH`、`FIXTURE_DIMENSIONS_MISMATCH`。
-- **提交子构建里 Iris/Sodium 被关闭**：`modules/library/build.gradle` 在存在 `lattice.test.id` 或测试选择器时默认把 `latticeRendererMods` 设为 `false`，所以 `runInGameTests` 启动的子构建默认不加载 Iris/Sodium；显式 `-PlatticeRendererMods=true` 优先并被 `runInGameTests` 转发。报告 `notes` 会写 `RENDERER_MODS_DISABLED` 或 `RENDERER_MODS_ENABLED`，并带 `omittedCoverage: ["Sodium/Iris 渲染链路未覆盖"]`；即使显示 enabled，这条 MVP 链路也没有验证生产 Sodium/Iris 渲染组合。通用 testkit 插件不认识这个属性，它是 consumer（library）自己的开关。做渲染相关验收时不要默认以为它们已加载，需要的话显式打开并准备兼容的 Iris/Sodium JAR；不相关测试保持关闭以减少启动失败面。
+- **提交子构建里 Iris/Sodium 被关闭**：`modules/library/build.gradle` 在存在 `lattice.test.id` 或测试选择器时默认把 `latticeRendererMods` 设为 `false`，所以 `runInGameTests` 启动的子构建默认不加载 Iris/Sodium；显式 `-PlatticeRendererMods=true` 优先并被 `runInGameTests` 转发。报告 `notes` 会写 `RENDERER_MODS_DISABLED` 或 `RENDERER_MODS_ENABLED`，并带 `omittedCoverage: ["Sodium/Iris 渲染链路未覆盖"]`；即使显示 enabled，这条 MVP 链路也没有验证生产 Sodium/Iris 渲染组合。通用 testkit 插件不认识这个属性，它是 consumer（library）自己的开关。做渲染相关验收时不要默认以为它们已加载，需要的话显式打开并准备兼容的 Iris/Sodium JAR；不相关测试保持关闭以减少启动失败面。`client().shaders().state()` 在关闭时返回 `available=false`，这是预期结果而不是启动失败。
 - **`walkTo` 不存在**：`TestPlayer` 没有 `walkTo` 或寻路方法。定位用 `teleportTo(Vec3)`；测试输入移动用 `moveToward(Vec3)` + `world().tick()` 循环 + `finally { player().stopMoving(); }`，需要朝向时用 `lookAt(BlockPos)`。`moveToward` 只按当前朝向驱动移动键，不会绕障碍；玩家位置变化在报告中对应 `movementMode=teleport` 或 `input`。编译报 `walkTo` 不存在是预期行为，不是缺依赖。
 - **客户端与服务端状态不同步**：按这个顺序排查，不要用服务端快照把客户端断言改绿：
   1. 在 `topology-report.json` 找 `failure.originParticipant` 和 `participantReports[]`；先看根因 participant 的 step，别先看被 `peer_aborted` 的其他成员。
