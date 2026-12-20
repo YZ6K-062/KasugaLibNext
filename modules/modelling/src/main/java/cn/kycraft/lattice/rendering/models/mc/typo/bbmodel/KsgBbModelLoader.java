@@ -7,7 +7,7 @@ import cn.kycraft.lattice.rendering.models.mc.backend.RenderState;
 import cn.kycraft.lattice.rendering.models.mc.java_and_bedrock.IdentifierHelper;
 import cn.kycraft.lattice.rendering.models.mc.java_and_bedrock.data.MCTexture;
 import cn.kycraft.lattice.rendering.models.mc.java_and_bedrock.data.MCTextureData;
-import cn.kycraft.lattice.rendering.models.mc.source.texture.LatticeTextureManager;
+import cn.kycraft.lattice.rendering.models.mc.source.texture.CombinedTextureManager;
 import cn.kycraft.lattice.rendering.models.uml.loaders.MaterialSetBuilder;
 import cn.kycraft.lattice.rendering.models.uml.loaders.ModelLoader;
 import cn.kycraft.lattice.rendering.models.uml.loaders.sources.SourceManager;
@@ -44,19 +44,43 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Loads Blockbench's native .bbmodel JSON format into the UML model structure. */
+/**
+ * Loads native Blockbench {@code .bbmodel} JSON into the UML model structure.
+ * The textured loader uses the Minecraft client's texture services and reuses
+ * a material builder; do not run concurrent loads on one loader instance.
+ */
 public final class KsgBbModelLoader implements ModelLoader<String, ResourceLocation, Integer> {
     private static final int MISSING_TEXTURE = -1;
     private final String name;
     private final MaterialSetBuilder<Integer> materialSetBuilder;
     private final HashMap<SourceType, HashMap<String, SourceManager<?>>> sidedSources;
 
+    /**
+     * Creates a textured loader with its own material builder.
+     *
+     * @param name loader name
+     */
     public KsgBbModelLoader(String name) {
         this.name = name;
         this.materialSetBuilder = new MaterialSetBuilder<>(this);
         this.sidedSources = new HashMap<>();
     }
 
+    /**
+     * Decodes model geometry and textures for rendering with the client texture services.
+     *
+     * <p>Embedded image data and resource sprite paths use the client texture manager. Model
+     * UVs are normalized using the declared UV canvas, not the decoded image size. A face
+     * without a resolvable texture index uses a white fallback material.
+     *
+     * <p>For textures with {@code render_mode} set to {@code emissive}, alpha zero is a cutout.
+     * Alpha 1 through 255 gives solid coverage and an emission strength of {@code (255 - alpha) / 255}.
+     *
+     * @param identifier resource key to use for the model
+     * @param input complete Blockbench model JSON
+     * @return an immutable map containing one model under the supplied identifier
+     * @throws IllegalArgumentException if model parsing fails
+     */
     @Override
     public Map<ResourceLocation, Model> load(ResourceLocation identifier, String input) {
         BbModelDefinition definition = parse(identifier, input);
@@ -65,7 +89,15 @@ public final class KsgBbModelLoader implements ModelLoader<String, ResourceLocat
         return Map.of(identifier, model);
     }
 
-    /** Uses the rendering loader's geometry, bind pose and clips without decoding images or accessing an atlas. */
+    /**
+     * Builds geometry, bind pose, clips and model components using placeholder materials. Does not
+     * decode images or access the client texture manager or atlas.
+     *
+     * @param identifier resource key included in parse errors
+     * @param input complete Blockbench model JSON
+     * @return a model with placeholder materials and raw pixel UVs, not suitable for textured rendering
+     * @throws IllegalArgumentException if model parsing fails
+     */
     public static Model loadGeometry(ResourceLocation identifier, String input) {
         BbModelDefinition definition = parse(identifier, input);
         Material placeholder = new Material(new Texture[0], null);
@@ -194,7 +226,13 @@ public final class KsgBbModelLoader implements ModelLoader<String, ResourceLocat
         for (BbModelDefinition.Texture texture : definition.textures()) {
             int textureReference = textureReference(texture);
             BufferedImage image = textureImage(identifier, texture);
-            MCTexture modelTexture = createTexture(identifier, texture, definition, image);
+            BufferedImage specular = null;
+            if (texture.emissive() && image != null) {
+                BbModelMaterialData.EmissiveMaps maps = BbModelMaterialData.splitEmission(image);
+                image = maps.albedo();
+                specular = maps.specular();
+            }
+            MCTexture modelTexture = createTexture(identifier, texture, definition, image, specular);
             materialSetBuilder.registerTexture(textureReference, modelTexture)
                     .useTexture(textureReference)
                     .setMaterialData(BbModelMaterialData.from(image))
@@ -240,19 +278,21 @@ public final class KsgBbModelLoader implements ModelLoader<String, ResourceLocat
     }
 
     private MCTexture createTexture(ResourceLocation modelIdentifier, BbModelDefinition.Texture texture,
-                                    BbModelDefinition definition, @Nullable BufferedImage image) {
-        LatticeTextureManager textureManager = Constants.TEXTURE_BASIC;
+                                    BbModelDefinition definition, @Nullable BufferedImage image,
+                                    @Nullable BufferedImage specular) {
+        CombinedTextureManager textureManager = Constants.TEXTURE_BASIC;
         Object sourceIdentifier;
         ResourceLocation textureIdentifier;
         int[] canvas = uvCanvas(texture, definition);
-        if (texture.source().startsWith("data:image/")) {
+        if (specular != null || texture.source().startsWith("data:image/")) {
             textureIdentifier = embeddedTextureLocation(modelIdentifier, texture.index());
             sourceIdentifier = Pair.of(textureIdentifier, image);
         } else {
             textureIdentifier = resolveTextureLocation(modelIdentifier, texture.source(), texture.name());
             sourceIdentifier = textureIdentifier;
         }
-        textureManager.load(sourceIdentifier);
+        // Keep all atlas layers on the same sprite key, including model-local variants of shared images.
+        textureManager.load(sourceIdentifier, null, specular == null ? null : Pair.of(textureIdentifier, specular));
         net.minecraft.client.resources.model.Material material =
                 new net.minecraft.client.resources.model.Material(RenderState.KSG_LAYER_0, textureIdentifier);
         // The MCTexture size is the divisor normalizePixelUv() uses, so it must be the UV canvas — never the
@@ -577,9 +617,37 @@ public final class KsgBbModelLoader implements ModelLoader<String, ResourceLocat
         return value > 0 ? value : fallback;
     }
 
+    /**
+     * Returns the mutable material builder shared by loads on this instance.
+     *
+     * @return the same builder on each call; not an independent material snapshot
+     */
     @Override public MaterialSetBuilder<Integer> materialSetBuilder() { return materialSetBuilder; }
+    /**
+     * Returns the loader name supplied at construction.
+     *
+     * @return this loader's name
+     */
     @Override public String getName() { return name; }
+    /**
+     * Checks the Java input type without parsing the model.
+     *
+     * @param input candidate model input
+     * @return true if the value is a string, even if it is not valid model JSON
+     */
     @Override public boolean isValidInput(Object input) { return input instanceof String; }
+    /**
+     * Returns the live source-manager registry used by this loader.
+     *
+     * @return mutable registry keyed first by source type, then by manager name
+     */
     @Override public HashMap<SourceType, HashMap<String, SourceManager<?>>> getSidedSources() { return sidedSources; }
+    /**
+     * Looks up an already registered texture without decoding or loading an image.
+     *
+     * @param textureIdentifier integer material-builder key; nonnegative keys are model texture indices
+     * @return registered texture, or null if the builder has no entry for the key
+     * @throws ClassCastException if a non-null key is not an integer
+     */
     @Override public Texture loadTexture(Object textureIdentifier) { return materialSetBuilder.getTexture((Integer) textureIdentifier); }
 }
