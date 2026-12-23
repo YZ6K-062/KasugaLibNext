@@ -95,6 +95,13 @@ public final class ModelComponents {
             if (id.isBlank() || definitions.containsKey(id) || !emitterIds.add(id)) throw error("lights: duplicate or empty id");
             String bone = nullableString(light, "bone");
             if (bone != null) definition(bone);
+            String visibleWhenBone = null;
+            if (light.has("visible_when_bone")) {
+                JsonElement gate = light.get("visible_when_bone");
+                if (!gate.isJsonPrimitive() || !gate.getAsJsonPrimitive().isString() || gate.getAsString().isBlank())
+                    throw error("lights." + id + ".visible_when_bone: expected a bone name");
+                visibleWhenBone = gate.getAsString();
+            }
             String type = string(light, "type", "point");
             LightSource.Builder builder = switch (type) {
                 case "point" -> LightSource.point(0, 0, 0);
@@ -123,6 +130,10 @@ public final class ModelComponents {
                 }
                 builder.rainDensity(number(light, "rain_density", 0, 0, 100));
             }
+            if (light.has("daylight_factor") && (!(light.get("daylight_factor") instanceof JsonPrimitive factor)
+                    || !factor.isNumber())) {
+                throw error("lights." + id + ".daylight_factor: expected a number");
+            }
             String color = string(light, "color", "#ffffff");
             if (!color.matches("#[0-9a-fA-F]{6}")) throw error("lights." + id + ".color");
             int rgb = Integer.parseInt(color.substring(1), 16);
@@ -135,7 +146,8 @@ public final class ModelComponents {
                     .surfaceLighting(!light.has("surface_lighting") || light.get("surface_lighting").getAsBoolean())
                     .medium(number(light, "density", .08f, 0, 100), number(light, "anisotropy", 0, -.9f, .9f));
             lights.add(new LightDefinition(id, bone, vector(light, "position", new Vector3f()),
-                    vector(light, "rotation", new Vector3f()), !light.has("enabled") || light.get("enabled").getAsBoolean(), builder.build()));
+                    vector(light, "rotation", new Vector3f()), !light.has("enabled") || light.get("enabled").getAsBoolean(),
+                    builder.build(), number(light, "daylight_factor", 1, 0, 1), visibleWhenBone));
         }
     }
     /**
@@ -177,11 +189,33 @@ public final class ModelComponents {
      * @param rotation local ZYX Euler angles in degrees
      * @param enabled whether instances initially emit this light
      * @param source emission settings with range and dimensions expressed in blocks
+     * @param daylightFactor fraction of intensity retained in full daylight, from 0 to 1
+     * @param visibleWhenBone skeleton bone name whose effective visibility gates emission, or null for unconditional visibility
      */
     public record LightDefinition(String id, String boneId, Vector3f position, Vector3f rotation,
-                                  boolean enabled, LightSource source) {
-        /** Creates the definition and copies its mutable position and rotation. */
-        public LightDefinition { position = new Vector3f(position); rotation = new Vector3f(rotation); }
+                                  boolean enabled, LightSource source, float daylightFactor, String visibleWhenBone) {
+        /** Creates a locator with daylight scaling and unconditional visibility. */
+        public LightDefinition(String id, String boneId, Vector3f position, Vector3f rotation,
+                               boolean enabled, LightSource source, float daylightFactor) {
+            this(id, boneId, position, rotation, enabled, source, daylightFactor, null);
+        }
+
+        /** Creates a locator whose intensity is independent of daylight. */
+        public LightDefinition(String id, String boneId, Vector3f position, Vector3f rotation,
+                               boolean enabled, LightSource source) {
+            this(id, boneId, position, rotation, enabled, source, 1f);
+        }
+
+        /**
+         * Copies the locator pose and validates its daylight response.
+         * @throws IllegalArgumentException if the daylight factor is outside [0, 1] or the visibility bone name is blank
+         */
+        public LightDefinition {
+            if (!(daylightFactor >= 0 && daylightFactor <= 1)) throw error("lights." + id + ".daylight_factor");
+            if (visibleWhenBone != null && visibleWhenBone.isBlank()) throw error("lights." + id + ".visible_when_bone");
+            position = new Vector3f(position);
+            rotation = new Vector3f(rotation);
+        }
         /** @return an independent copy of the locator offset */
         @Override public Vector3f position() { return new Vector3f(position); }
         /** @return an independent copy of the locator rotation */
@@ -324,6 +358,8 @@ public final class ModelComponents {
         }
         installEmitterAnchors(skeleton, bones);
         for (LightDefinition light : lights) {
+            if (light.visibleWhenBone() != null && !skeleton.getBoneMap().containsKey(light.visibleWhenBone()))
+                throw error("lights." + light.id() + ".visible_when_bone: missing bone " + light.visibleWhenBone());
             Bone bone = light.boneId() == null ? skeleton.getRoot() : resolve(bones, light.boneId());
             Transform offset = new Transform().translate(light.position().div(16))
                     .mul(cn.kycraft.lattice.rendering.models.uml.math.QuaternionHelper.fromZYXDegrees(light.rotation()));
